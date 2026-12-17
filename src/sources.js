@@ -10,11 +10,31 @@ const workspaceIds = new Map(); // workspace dir -> Postman workspace id
 
 const fileSafe = (name) => name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() || '_';
 
-async function readCollection(file) {
+async function parseCollection(file) {
   const json = JSON.parse(await readFile(file, 'utf-8'));
   if (!json?.info || !Array.isArray(json.item)) throw new Error(`${file} is not a Postman collection (v2.x export)`);
   return Object.assign(json, { name: json.info.name });
 }
+
+// Parsed files by path, reused while mtime and size are unchanged. The promise is cached, so concurrent callers
+// share one parse and a file that is not a collection is not re-read on every call either.
+const parsed = new Map();
+const PARSED_MAX = 64;
+
+export async function readCollection(file) {
+  const { mtimeMs, size } = await stat(file);
+  const hit = parsed.get(file);
+  if (hit?.mtimeMs === mtimeMs && hit.size === size) return hit.result;
+  const result = parseCollection(file);
+  result.catch(() => {}); // the caller's await reports it; this only keeps a cached rejection from being "unhandled"
+  parsed.delete(file);
+  parsed.set(file, { mtimeMs, size, result });
+  if (parsed.size > PARSED_MAX) parsed.delete(parsed.keys().next().value);
+  return result;
+}
+
+// Files that sit next to collections but are never one: skipped without being read.
+const NOT_COLLECTION = /^(?:package|package-lock|tsconfig)\.json$|\.postman_(?:environment|globals|dump)\.json$/;
 
 async function api(key, path) {
   const res = await fetch(API + path, { headers: { 'X-Api-Key': key } });
@@ -70,11 +90,11 @@ async function sync(dir, source) {
 // Children of a directory node: subdirectories and the Postman collections among its .json files.
 export async function readDir(node, source) {
   if (source.key) await sync(node.dir, source);
-  const entries = (await readdir(node.dir, { withFileTypes: true })).filter(e => !e.name.startsWith('.'));
+  const entries = (await readdir(node.dir, { withFileTypes: true })).filter(e => !e.name.startsWith('.') && e.name !== 'node_modules');
   const kids = await Promise.all(entries.map(async (e) => {
     const path = join(node.dir, e.name);
     if (e.isDirectory()) return { name: e.name, dir: path, kind: source.key ? 'workspace' : 'directory' };
-    return e.name.endsWith('.json') ? readCollection(path).catch(() => null) : null;
+    return e.name.endsWith('.json') && !NOT_COLLECTION.test(e.name) ? readCollection(path).catch(() => null) : null;
   }));
   return kids.filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
 }
