@@ -43,6 +43,8 @@ Clients using the `mcpServers` format (Claude Desktop, Cursor, …):
 | Path to a directory | Its subdirectories and the collection exports it contains |
 | Omitted | The workspaces of the `POSTMAN_API_KEY` account |
 
+Parsed collections are cached in memory per file (path, mtime and size), so browsing a directory does not re-read every export on each call; editing a file invalidates its entry. In a directory, `package.json`, `package-lock.json`, `tsconfig.json`, `*.postman_environment.json`, `*.postman_globals.json`, `*.postman_dump.json` and `node_modules` are skipped.
+
 Postman account mode mirrors what you open into `<os temp dir>/postman-nav/<key hash>/<workspace>/<collection>.postman_collection.json`:
 
 - Listing the root fetches the workspace list.
