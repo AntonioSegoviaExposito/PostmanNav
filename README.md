@@ -43,7 +43,7 @@ Clients using the `mcpServers` format (Claude Desktop, Cursor, …):
 | Path to a directory | Its subdirectories and the collection exports it contains |
 | Omitted | The workspaces of the `POSTMAN_API_KEY` account |
 
-Postman account mode mirrors what you open into `<os temp dir>/postman-nav/<key hash>/<workspace>/<collection>.postman_collection.json`:
+Postman account mode mirrors what you open into `<cache dir>/postman-nav/<key hash>/<workspace>/<collection>.postman_collection.json`. The cache dir is per-user (`~/.cache` or `$XDG_CACHE_HOME` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows) and can be moved with `POSTMAN_NAV_CACHE_DIR`. Folders are created with mode `0700` and files with `0600` (POSIX), because collections can contain credentials:
 
 - Listing the root fetches the workspace list.
 - Opening a workspace fetches its collection list and downloads only the collections whose `updatedAt` differs from the local copy.
@@ -61,6 +61,7 @@ The Postman API allows 300 requests per minute, and plans have a monthly quota.
 | `collection` | string | Collection export or directory of exports. Omit to browse the Postman account. |
 | `path` | string | Segments separated by `/`, each a 0-based index or a name (exact, else unique case-insensitive substring), e.g. `"1/0/3"`, `"Auth/Login"`. Names containing `/` need the index. Omit for the root. |
 | `depth` | number | Folder levels to expand inside a collection, like `tree` (default 1). Directories, workspaces and collections list one level at a time. |
+| `reveal` | boolean | Show secrets unmasked (default `false`, see [Secrets](#secrets)). |
 | `sections` | string[] | Inside a collection: `auth`, `headers`, `cookies`, `params`, `body`, `pre-request`, `post-response`, `examples`, `variables`, `all` (every non-empty section except `variables`). |
 
 Responses:
@@ -79,3 +80,13 @@ REQ  0/2/2  GET     Health check  headers
 REQ  0/2/3  POST    Create order  headers body post-response
 REQ  0/2/4  GET     Get order  headers params examples:2
 ```
+
+## Secrets
+
+Collections often hold credentials, and everything the tool returns ends up in the model context and the client logs, so secrets are masked by default and only show their last 4 characters (`Bearer ****abcd`; values of 8 characters or fewer are fully masked as `****`). Masked:
+
+- every value under `auth` except settings such as `in`, `key` or `scope`;
+- `Authorization`, `Proxy-Authorization`, `Cookie` and any header, query parameter, form field or variable whose name looks secret (`token`, `secret`, `password`, `api-key`, …), plus variables of type `secret`;
+- `"key": "value"`-style pairs, `Bearer`/`Basic` credentials and JWTs inside raw bodies, saved responses, scripts and URLs.
+
+`{{variable}}` references are not secrets and are kept. Masking is best effort and name-based; pass `reveal: true` to see the real values.

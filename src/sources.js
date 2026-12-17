@@ -1,14 +1,29 @@
 import { createHash } from 'crypto';
-import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'fs/promises';
-import { tmpdir } from 'os';
+import { chmod, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'fs/promises';
+import { homedir } from 'os';
 import { basename, join, resolve } from 'path';
 
-const API = 'https://api.getpostman.com';
+const API = process.env.POSTMAN_API_URL || 'https://api.getpostman.com';
 const FRESH_MS = 60_000; // ask Postman about the same listing at most once a minute
 const checkedAt = new Map(); // synced dir -> last sync time
 const workspaceIds = new Map(); // workspace dir -> Postman workspace id
 
 const fileSafe = (name) => name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() || '_';
+
+// Mirrored collections hold secrets, so they live in a per-user cache folder (not a shared temp folder),
+// readable by the owner only. POSTMAN_NAV_CACHE_DIR overrides the location.
+export function cacheRoot(env = process.env, platform = process.platform, home = homedir()) {
+  if (env.POSTMAN_NAV_CACHE_DIR) return resolve(env.POSTMAN_NAV_CACHE_DIR);
+  const base = platform === 'win32' ? env.LOCALAPPDATA || join(home, 'AppData', 'Local')
+    : platform === 'darwin' ? join(home, 'Library', 'Caches')
+      : env.XDG_CACHE_HOME || join(home, '.cache');
+  return join(base, 'postman-nav');
+}
+
+async function privateDir(dir) {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') await chmod(dir, 0o700);
+}
 
 async function readCollection(file) {
   const json = JSON.parse(await readFile(file, 'utf-8'));
@@ -36,10 +51,10 @@ async function prune(dir, keep) {
 async function syncWorkspaces(key, root) {
   const { workspaces } = await api(key, '/workspaces');
   const dirs = uniqueNames(workspaces);
-  await mkdir(root, { recursive: true });
+  await privateDir(root);
   await Promise.all(dirs.map(([name, ws]) => {
     workspaceIds.set(join(root, name), ws.id);
-    return mkdir(join(root, name), { recursive: true });
+    return privateDir(join(root, name));
   }));
   await prune(root, dirs.map(([name]) => name));
 }
@@ -54,7 +69,7 @@ async function syncCollections(key, dir, workspaceId) {
     const mtime = await stat(file).then(s => Math.round(s.mtimeMs), () => null);
     if (mtime === updated.getTime()) return;
     const { collection } = await api(key, `/collections/${c.uid}`);
-    await writeFile(file, JSON.stringify(collection));
+    await writeFile(file, JSON.stringify(collection), { mode: 0o600 });
     await utimes(file, updated, updated);
   }));
   await prune(dir, files.map(([name]) => name));
@@ -80,7 +95,7 @@ export async function readDir(node, source) {
 }
 
 // `collection` may be a collection file or a directory; without it, the Postman account of POSTMAN_API_KEY,
-// mirrored under the OS temp folder (one folder per API key).
+// mirrored under the per-user cache folder (one folder per API key).
 export async function resolveSource(collection) {
   if (collection) {
     const path = resolve(collection);
@@ -91,6 +106,6 @@ export async function resolveSource(collection) {
   if (!key) {
     throw new Error('no `collection` given and POSTMAN_API_KEY is not set. Pass a collection file or a directory of collections, or start the server with POSTMAN_API_KEY to browse your Postman workspaces.');
   }
-  const dir = join(tmpdir(), 'postman-nav', createHash('sha256').update(key).digest('hex').slice(0, 12));
+  const dir = join(cacheRoot(), createHash('sha256').update(key).digest('hex').slice(0, 12));
   return { key, root: { name: 'Postman', dir, kind: 'account' } };
 }

@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { SECTIONS, tags, summary, readSections } from './inspect.js';
+import { maskUrl } from './mask.js';
 import { readDir, resolveSource } from './sources.js';
 
 const isDir = (node) => !node.request;
@@ -60,10 +61,11 @@ function table(list) {
 }
 
 // "Address bar": type, canonical index path and breadcrumb, plus a one-line overview of the node.
-function head({ node, trail, crumbs }) {
+function head({ node, trail, crumbs }, reveal) {
   const where = `${isDir(node) ? 'DIR' : 'REQ'} ${pathOf(trail)}  ·  ${crumbs.join(' › ')}`;
   if (!isDir(node)) {
-    const url = typeof node.request.url === 'string' ? node.request.url : node.request.url?.raw || '(no url)';
+    const raw = typeof node.request.url === 'string' ? node.request.url : node.request.url?.raw || '(no url)';
+    const url = reveal ? raw : maskUrl(raw);
     return `${where}\n${node.request.method || '???'} ${url}`;
   }
   const kids = node.item || [];
@@ -97,11 +99,13 @@ server.registerTool(
       '',
       'Sources:',
       '- `collection` set: a collection export (.json) or a directory that contains exports.',
-      '- `collection` omitted: the Postman account of the server\'s POSTMAN_API_KEY. The root lists workspaces; a workspace lists its collections, downloaded to a temp folder and refreshed when they change in Postman.',
+      '- `collection` omitted: the Postman account of the server\'s POSTMAN_API_KEY. The root lists workspaces; a workspace lists its collections, downloaded to a per-user cache folder and refreshed when they change in Postman.',
       '',
       'Every response starts with an address line: `DIR|REQ <path>  ·  <breadcrumb>`. DIR is a container (directory, workspace, collection or folder); REQ is a request. In listings the second column is each entry\'s path: copy it into `path` for the next call. REQ rows show the method and which sections have content.',
       '',
       'Opening a REQ without `sections` returns a summary: size of each section, `uses` (variables the request reads), `sets` (variables its scripts write) and `undeclared` (used but not defined in the collection, so they come from an environment or from another request). Pass `sections` to read content; if you already know what you need, pass it in the first call. Requested empty sections print "(none)". Lines prefixed "(disabled)" are not sent by Postman. Auth and scripts tagged on a DIR header belong to that folder or collection and also apply to every request inside it.',
+      '',
+      'Secrets are masked by default: auth values, Authorization/Cookie/API-key-like headers, secret-looking query parameters, form fields, variables and JSON/script values, and tokens in URLs show only their last 4 characters (`****abcd`). Pass `reveal: true` only when you really need the real values.',
       '',
       'Errors start with "ERR" and carry the next step: the candidates for an ambiguous name, or the listing of the last valid level for a missing one.',
     ].join('\n'),
@@ -112,19 +116,20 @@ server.registerTool(
       sections: z.array(z.enum([...SECTIONS, 'all']))
         .optional()
         .describe('Sections to read instead of the summary or listing. Valid inside a collection (request, folder or collection root): auth, headers, cookies, params (query string), body, pre-request, post-response (Postman "Tests"), examples (saved responses), variables (collection variables), all (every non-empty section except variables).'),
+      reveal: z.boolean().optional().describe('Show secrets (auth values, Authorization/Cookie/API-key-like headers, secret-looking variables) unmasked. Default false: they show only their last 4 characters.'),
     },
   },
-  async ({ collection, path, depth = 1, sections }) => {
+  async ({ collection, path, depth = 1, sections, reveal = false }) => {
     try {
       const source = await resolveSource(collection);
       const loc = await navigate(source, path);
       if (loc.error) return text(fail(loc), true);
       if (sections?.length) {
         if (!loc.col) return text(`ERR ${pathOf(loc.trail)} is a ${loc.node.kind}, not a collection: open a collection before reading sections`, true);
-        return text(`${head(loc)}\n\n${readSections(loc.node, loc.col, sections)}`);
+        return text(`${head(loc, reveal)}\n\n${readSections(loc.node, loc.col, sections, { reveal })}`);
       }
-      if (isDir(loc.node)) return text(`${head(loc)}\n\n${table(rows(loc.node, loc.trail, depth))}`);
-      return text(`${head(loc)}\n\n${summary(loc.node, loc.col)}`);
+      if (isDir(loc.node)) return text(`${head(loc, reveal)}\n\n${table(rows(loc.node, loc.trail, depth))}`);
+      return text(`${head(loc, reveal)}\n\n${summary(loc.node, loc.col)}`);
     } catch (e) {
       return text(`ERR ${e.message}`, true);
     }
